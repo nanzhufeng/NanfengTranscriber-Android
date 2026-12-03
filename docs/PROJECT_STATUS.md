@@ -4,14 +4,16 @@
 
 ## Verified
 
-- Last verified: 2026-11-01；源码冻结/104项Release JVM及lint复核、同APK隔离运行截图；10月29日的0.14.17 Release构建/104项JVM/lint/验签与隔离模拟器置顶验证；本轮已授权同签名保数据覆盖并回拉核验，未自动启动。
+- Last verified: 2026-12-03 +08:00，v0.14.26 发布审核。
 - Verified branch: main
-- Code baseline: a8fbfae01b13e9ca04355be7ea856d24c41ab7ae（v0.14.17发布代码；其后仅发布回执文档）
-- Verification scope: WORKTREE；底层HEAD如上；置顶修复已纳入0.14.17 (32)，141项生产/构建源码清单及正式构建见[记录](releases/v0.14.17/verification.md)；已同签名保数据覆盖并回拉核验，不视为ColorOS业务/UI验收。
+- Code baseline: cd9482f5a3c25414acf755dc411e9b369d4fa770（v0.14.26）。
+- Verification scope: 冻结 APK 与源码清单逐项核对，README 在隔离设备运行取证。既有构建和 OPPO 覆盖记录见 [v0.14.26 核验](releases/v0.14.26/verification.md)。
 - Verified by: Codex
 - Status: Active
 
 ## Current
+
+- v0.14.26 包含 Paraformer 分段并行及断点恢复、上传重试、任务卡布局、统一顶部灵动岛和媒体标题整理。
 
 - 0.14.16状态栏层级被用户两张ColorOS截图确认为不合格：系统图标压住岛内进度。0.14.17新增用户手动开启的置顶窗口宿主，保留摄像头分栏；普通悬浮窗始终在状态栏下方。隔离层级、直接点击、权限关闭/重连、切屏与大字体通过，[QA](qa/island-topmost-20261029/README.md)、[正式包](releases/v0.14.17/verification.md)。用户已授权覆盖OPPO至0.14.17，回拉APK与冻结包逐字节一致、数据身份与无障碍配置哈希未变；未自动启动或修改无障碍配置。
 
