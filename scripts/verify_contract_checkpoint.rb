@@ -69,7 +69,7 @@ assert.call(background_position && padding_position && background_position < pad
 topmost_config = read.call('app/src/main/res/xml/island_topmost_service.xml')
 topmost_service = read.call('app/src/main/java/com/nanzhufeng/transcriber/service/IslandTopmostService.kt')
 assert.call(%w[canRetrieveWindowContent canPerformGestures canRequestFilterKeyEvents].all? { |name| topmost_config.include?("android:#{name}=\"false\"") } && topmost_service.include?('eventTypes = 0'), '置顶宿主不读取屏幕、不订阅事件、不执行手势或按键过滤')
-assert.call(overlay.include?('!outerPortrait || !aboveStatusBar') && overlay.include?('TYPE_ACCESSIBILITY_OVERLAY'), '只有已连接的置顶宿主使用状态栏区域，普通悬浮窗使用安全区')
+assert.call(overlay.include?('if (!aboveStatusBar) return belowStatusBar') && overlay.include?('TYPE_ACCESSIBILITY_OVERLAY'), '只有已连接的置顶宿主使用状态栏区域，普通悬浮窗使用安全区')
 
 # Source-derived boundaries, not proof of runtime correctness. Missing statements are drift.
 unless options[:ref]

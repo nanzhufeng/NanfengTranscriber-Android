@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MusicVideo
 import androidx.compose.material.icons.outlined.Replay
@@ -83,6 +86,7 @@ import com.nanzhufeng.transcriber.domain.task.TranscriptionTaskState
 import com.nanzhufeng.transcriber.domain.task.TaskSelectionPolicy
 import com.nanzhufeng.transcriber.ui.PendingSourceUi
 import com.nanzhufeng.transcriber.ui.TranscriptionUiState
+import com.nanzhufeng.transcriber.ui.components.mediaDisplayTitle
 import com.nanzhufeng.transcriber.ui.components.SectionHeading
 import com.nanzhufeng.transcriber.ui.components.TaskMediaPreview
 import com.nanzhufeng.transcriber.ui.theme.WorkbenchControlBackground
@@ -556,64 +560,74 @@ private fun PendingSourceRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(WorkbenchControlBackground)
-            .height(if (expanded) 84.dp else 78.dp).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    val title = mediaDisplayTitle(source.displayName)
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(WorkbenchControlBackground).padding(6.dp),
     ) {
-        QueueSelectionButton(
-            selected = source.selected,
-            contentDescription = if (source.selected) "取消选择 ${source.displayName}" else "选择 ${source.displayName}",
-            onClick = onToggleSelection,
-        )
-        Box(
-            modifier = Modifier.size(
-                width = if (expanded) 92.dp else 76.dp,
-                height = if (expanded) 64.dp else 56.dp,
-            ),
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (expanded) 84.dp else 78.dp).height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            TaskMediaPreview(
-                displayName = source.displayName,
-                sourceUri = source.sourceUri,
-                stagedInputPath = source.stagedInputPath,
-                modifier = Modifier.fillMaxSize(),
+            QueueSelectionButton(
+                selected = source.selected,
+                contentDescription = if (source.selected) "取消选择 $title" else "选择 $title",
+                onClick = onToggleSelection,
             )
+            Box(
+                modifier = Modifier.size(
+                    width = if (expanded) 92.dp else 76.dp,
+                    height = if (expanded) 64.dp else 56.dp,
+                ),
+            ) {
+                TaskMediaPreview(
+                    displayName = source.displayName,
+                    sourceUri = source.sourceUri,
+                    stagedInputPath = source.stagedInputPath,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart).fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onEdit)
+                        .padding(start = 4.dp, end = 4.dp, top = 34.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        title,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        listOfNotNull(
+                            source.bytes?.let(::formatBytes),
+                            source.modelLabel.substringBefore('｜'),
+                            source.language?.uppercase() ?: "自动识别",
+                            source.outputFormat.name,
+                        ).joinToString(" · "),
+                        color = MaterialTheme.colorScheme.secondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(modifier = Modifier.align(Alignment.TopEnd)) {
+                    QueueIconButton(
+                        icon = Icons.Outlined.DeleteOutline,
+                        description = "移除 $title",
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = onDelete,
+                    )
+                }
+            }
         }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onEdit)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                source.displayName,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.SemiBold,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                listOfNotNull(
-                    source.bytes?.let(::formatBytes),
-                    source.modelLabel.substringBefore('｜'),
-                    source.language?.uppercase() ?: "自动识别",
-                    source.outputFormat.name,
-                ).joinToString(" · "),
-                color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        QueueIconButton(
-            icon = Icons.Outlined.DeleteOutline,
-            description = "移除 ${source.displayName}",
-            tint = MaterialTheme.colorScheme.error,
-            onClick = onDelete,
-        )
     }
 }
 
@@ -657,7 +671,7 @@ private fun PendingSourceOptionsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    source.displayName,
+                    mediaDisplayTitle(source.displayName),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -748,6 +762,7 @@ private fun TranscriptionQueueRow(
     val color = taskStateColor(state)
     val selectable = TaskSelectionPolicy.canSelectForStart(state)
     val modelName = OfficialModelCatalog.find(task.modelId)?.displayName ?: task.modelId
+    val title = mediaDisplayTitle(task.sourceDisplayName)
     val progress = task.totalDurationMillis?.takeIf { it > 0L }?.let {
         (task.progressMillis.toFloat() / it.toFloat()).coerceIn(0f, 1f)
     }
@@ -765,7 +780,7 @@ private fun TranscriptionQueueRow(
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(if (expanded) 88.dp else 80.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = if (expanded) 88.dp else 80.dp).height(IntrinsicSize.Min),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -775,9 +790,9 @@ private fun TranscriptionQueueRow(
                     QueueSelectionButton(
                         selected = selected,
                         contentDescription = if (selected) {
-                            "取消选择 ${task.sourceDisplayName}"
+                            "取消选择 $title"
                         } else {
-                            "选择 ${task.sourceDisplayName}"
+                            "选择 $title"
                         },
                         onClick = onToggleSelection,
                     )
@@ -798,69 +813,76 @@ private fun TranscriptionQueueRow(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        task.sourceDisplayName,
-                        maxLines = if (expanded) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        buildString {
-                            append(modelName)
-                            append(" · ")
-                            append(task.language?.uppercase() ?: "自动识别")
-                            task.totalDurationMillis?.let { append(" · ${formatDuration(it)}") }
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                    Text(
-                        buildString {
-                            append(taskStateLabel(state))
-                            progress?.let { append(" · ${(it * 100).toInt()}%") }
-                            append(" · ${formatDateTime(task.updatedAtMillis)}")
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = color,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    )
-                    if (active && progress != null) {
-                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp))
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Column(modifier = Modifier.align(Alignment.CenterStart).fillMaxWidth().padding(top = 36.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            title,
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            buildString {
+                                append(modelName)
+                                append(" · ")
+                                append(task.language?.uppercase() ?: "自动识别")
+                                task.totalDurationMillis?.let { append(" · ${formatDuration(it)}") }
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Text(
+                            buildString {
+                                append(taskStateLabel(state))
+                                progress?.let { append(" · ${(it * 100).toInt()}%") }
+                                append(" · ${formatDateTime(task.updatedAtMillis)}")
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = color,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        )
+                        if (active && progress != null) {
+                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (canExpand) {
+                            QueueIconButton(
+                                icon = if (detailsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                description = if (detailsExpanded) "收起任务详情" else "展开任务详情",
+                            ) { detailsExpanded = !detailsExpanded }
+                        }
+                        when (state) {
+                            TranscriptionTaskState.WAITING_INPUT -> QueueIconButton(Icons.Outlined.FolderOpen, "重新选择文件") { onChooseSource() }
+                            TranscriptionTaskState.WAITING_MODEL -> QueueIconButton(Icons.Outlined.Settings, "前往设置准备模型") { onOpenSettings() }
+                            TranscriptionTaskState.FAILED,
+                            TranscriptionTaskState.RECOVERY_REQUIRED,
+                            TranscriptionTaskState.NO_SPEECH,
+                            TranscriptionTaskState.CANCELLED,
+                            -> QueueIconButton(Icons.Outlined.Replay, "重试转写") { onRetryTask(task.id) }
+                            TranscriptionTaskState.QUEUED,
+                            TranscriptionTaskState.PREPARING,
+                            TranscriptionTaskState.TRANSCRIBING,
+                            TranscriptionTaskState.EXPORTING,
+                            -> QueueIconButton(Icons.Filled.StopCircle, "取消转写", MaterialTheme.colorScheme.error) { onCancelTask(task.id) }
+                            TranscriptionTaskState.COMPLETED -> Unit
+                        }
+                        QueueIconButton(
+                            icon = Icons.Outlined.DeleteOutline,
+                            description = "删除任务 $title",
+                            tint = MaterialTheme.colorScheme.error,
+                        ) { onDeleteTask(task.id) }
                     }
                 }
-                if (canExpand) {
-                    Text(
-                        if (detailsExpanded) "收起" else "详情",
-                        color = if (active) Color(0xFFB85C00) else MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                when (state) {
-                    TranscriptionTaskState.WAITING_INPUT -> QueueIconButton(Icons.Outlined.FolderOpen, "重新选择文件") { onChooseSource() }
-                    TranscriptionTaskState.WAITING_MODEL -> QueueIconButton(Icons.Outlined.Settings, "前往设置准备模型") { onOpenSettings() }
-                    TranscriptionTaskState.FAILED,
-                    TranscriptionTaskState.RECOVERY_REQUIRED,
-                    TranscriptionTaskState.NO_SPEECH,
-                    TranscriptionTaskState.CANCELLED,
-                    -> QueueIconButton(Icons.Outlined.Replay, "重新开始转写") { onRetryTask(task.id) }
-                    TranscriptionTaskState.QUEUED,
-                    TranscriptionTaskState.PREPARING,
-                    TranscriptionTaskState.TRANSCRIBING,
-                    TranscriptionTaskState.EXPORTING,
-                    -> QueueIconButton(Icons.Filled.StopCircle, "取消转写", MaterialTheme.colorScheme.error) { onCancelTask(task.id) }
-                    TranscriptionTaskState.COMPLETED -> Unit
-                }
-                QueueIconButton(
-                    icon = Icons.Outlined.DeleteOutline,
-                    description = "删除任务 ${task.sourceDisplayName}",
-                    tint = MaterialTheme.colorScheme.error,
-                ) { onDeleteTask(task.id) }
             }
             if (detailsExpanded && task.userMessage?.isNotBlank() == true) {
                 Text(
@@ -1020,7 +1042,7 @@ private fun ActionDock(
                     tint = if (dragActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    state.selectedSourceName ?: if (dragActive) "松手加入转写队列" else "选择音频或视频",
+                    state.selectedSourceName?.let(::mediaDisplayTitle) ?: if (dragActive) "松手加入转写队列" else "选择音频或视频",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

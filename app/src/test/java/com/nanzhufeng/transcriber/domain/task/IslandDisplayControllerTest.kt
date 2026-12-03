@@ -59,15 +59,32 @@ class IslandDisplayControllerTest {
         assertEquals(290, placement.cameraGapStart)
         assertEquals(408, placement.cameraGapEnd)
     }
-    @Test fun innerScreenAndLandscapeRetainOrdinarySafeAreaLayout() {
-        val inner = IslandWindowGeometry.resolve(IslandScreenGeometry(2248, 2480, 442f / 160, 107), false, aboveStatusBar = true)
-        assertFalse(inner.atStatusBar)
-        assertNull(inner.width)
-        assertEquals(16, inner.y)
-        assertEquals(884, IslandWindowGeometry.resolve(IslandScreenGeometry(2248, 2480, 442f / 160, 107), true, aboveStatusBar = true).width)
-        val landscape = IslandWindowGeometry.resolve(IslandScreenGeometry(2616, 1140, 442f / 160, 107), false, aboveStatusBar = true)
-        assertFalse(landscape.atStatusBar)
+    @Test fun innerScreenAndLandscapeAnchorBothModesAtTheTop() {
+        val inner = IslandScreenGeometry(2248, 2480, 442f / 160, 107, 70, 130, 88)
+        val landscape = IslandScreenGeometry(2616, 1140, 442f / 160, 107)
+        for (screen in listOf(inner, landscape)) {
+            for (expanded in listOf(false, true)) {
+                val placement = IslandWindowGeometry.resolve(screen, expanded, aboveStatusBar = true)
+                assertTrue(placement.atStatusBar)
+                assertEquals(5, placement.y)
+                assertEquals(if (expanded) 884 else 607, placement.width)
+                assertEquals(0, placement.cameraGapEnd)
+            }
+        }
     }
+
+    @Test fun crampedStatusAreaUsesSafeTopPosition() {
+        val narrow = IslandScreenGeometry(288, 644, 1f, 30)
+        val wideCutout = IslandScreenGeometry(450, 770, 1f, 38, 90, 360, 38)
+        for (screen in listOf(narrow, wideCutout)) {
+            for (expanded in listOf(false, true)) {
+                val placement = IslandWindowGeometry.resolve(screen, expanded, aboveStatusBar = true)
+                assertFalse(placement.atStatusBar)
+                assertEquals(6, placement.y)
+            }
+        }
+    }
+
     @Test fun missingCutoutMetadataUsesAConservativeCenterClearance() {
         val placement = IslandWindowGeometry.resolve(IslandScreenGeometry(1140, 2616, 442f / 160, 107), false, aboveStatusBar = true)
         assertTrue(placement.atStatusBar)
@@ -81,6 +98,6 @@ class IslandDisplayControllerTest {
         assertTrue(IslandWindowGeometry.resolve(IslandScreenGeometry(1140, 2616, 442f / 160, 107), display.isExpanded, aboveStatusBar = true).atStatusBar)
         display.onTask("same")
         assertTrue(display.isExpanded)
-        assertFalse(IslandWindowGeometry.resolve(IslandScreenGeometry(2248, 2480, 442f / 160, 107), display.isExpanded, aboveStatusBar = true).atStatusBar)
+        assertTrue(IslandWindowGeometry.resolve(IslandScreenGeometry(2248, 2480, 442f / 160, 107), display.isExpanded, aboveStatusBar = true).atStatusBar)
     }
 }

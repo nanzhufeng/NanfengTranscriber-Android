@@ -24,4 +24,11 @@ class OfficialModelCatalogTest {
         assertEquals("qwen-audio-3.1-asr-flash-filetrans", OfficialModelCatalog.resolveSelectionId("qwen3-asr-api"))
         assertEquals(AsrProviderId.QWEN3_ASR_API, OfficialModelCatalog.find("qwen3-asr-api")?.provider)
     }
+
+    @Test
+    fun paraformerUsesFiveMinuteBatchesWhileLocalAndQwenRetainTheirOwnLimits() {
+        assertEquals(300_000L, OfficialModelCatalog.find("paraformer-v2")!!.capabilities.recommendedChunkMillis)
+        assertEquals(30_000L, OfficialModelCatalog.find("sensevoice-small-int8")!!.capabilities.recommendedChunkMillis)
+        assertEquals(30_000L, OfficialModelCatalog.find("qwen-audio-3.1-asr-flash-filetrans")!!.capabilities.recommendedChunkMillis)
+    }
 }

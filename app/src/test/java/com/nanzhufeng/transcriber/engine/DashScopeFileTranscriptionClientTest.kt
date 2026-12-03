@@ -109,4 +109,116 @@ class DashScopeFileTranscriptionClientTest {
             assertNull(failure.safeTechnicalDetail)
         }
     }
+
+    private fun uploadPolicy(server: MockWebServer) = MockResponse().setBody(JSONObject().put("data", JSONObject()
+        .put("upload_host", server.url("/upload").toString()).put("upload_dir", "temporary/audio")
+        .put("oss_access_key_id", "access").put("signature", "signature")
+        .put("policy", "policy").put("x_oss_object_acl", "private")
+        .put("x_oss_forbid_overwrite", "true")).toString())
+
+    @Test
+    fun transientUploadPolicyFailureRetriesBeforeSendingAnyAudio() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(uploadPolicy(server))
+            server.enqueue(MockResponse())
+            val client = DashScopeFileTranscriptionClient({ "test-key" }, OkHttpClient(), server.url("/api/v1/"))
+
+            assertTrue(client.uploadAudio(FileTranscriptionModel.PARAFORMER_V2, byteArrayOf(1)).startsWith("oss://"))
+            assertEquals(3, server.requestCount)
+            repeat(2) { assertTrue(server.takeRequest().path!!.contains("getPolicy")) }
+            val upload = server.takeRequest()
+            assertEquals("/upload", upload.path)
+            assertNull(upload.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun stalledUploadPolicyIsReportedWithoutUploadingOrSubmitting() = runBlocking {
+        val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            paths.add(chain.request().url.encodedPath)
+            throw java.net.SocketTimeoutException("Synthetic read timeout")
+        }.build()
+        val client = DashScopeFileTranscriptionClient(
+            { "test-key" }, transport, okhttp3.HttpUrl.Builder().scheme("http").host("127.0.0.1")
+                .addPathSegments("api/v1/").build(),
+        )
+
+        val error = runCatching { client.uploadAudio(FileTranscriptionModel.PARAFORMER_V2, byteArrayOf(1)) }
+            .exceptionOrNull() as EngineTranscriptionException
+        assertEquals("FILETRANS_UPLOAD_POLICY_TIMEOUT", error.errorCode)
+        assertEquals("stage=upload_policy; category=TIMEOUT", error.safeTechnicalDetail)
+        assertFalse(error.providerRequestAttempted)
+        assertEquals(listOf("/api/v1/uploads", "/api/v1/uploads"), paths)
+    }
+
+    @Test
+    fun uploadTimeBudgetScalesWithinAnUpperBound() {
+        assertEquals(180L, DashScopeFileTranscriptionClient.audioUploadTimeoutSeconds(960_044))
+        assertEquals(440L, DashScopeFileTranscriptionClient.audioUploadTimeoutSeconds(9_600_044))
+        assertEquals(480L, DashScopeFileTranscriptionClient.audioUploadTimeoutSeconds(Long.MAX_VALUE))
+    }
+
+    @Test
+    fun transientUploadFailureGetsOneFreshUploadWithoutSubmittingRecognition() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(uploadPolicy(server)); server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(uploadPolicy(server)); server.enqueue(MockResponse().setResponseCode(200))
+            val client = DashScopeFileTranscriptionClient({ "test-key" }, OkHttpClient(), server.url("/api/v1/"))
+            assertTrue(client.uploadAudio(FileTranscriptionModel.PARAFORMER_V2, byteArrayOf(1)).startsWith("oss://"))
+            assertEquals(4, server.requestCount)
+            assertTrue(server.takeRequest().path!!.contains("getPolicy"))
+            val first = server.takeRequest()
+            assertNull(first.getHeader("Authorization"))
+            assertTrue(server.takeRequest().path!!.contains("getPolicy"))
+            val second = server.takeRequest()
+            assertEquals("/upload", second.path)
+            assertNotEquals(first.body.readUtf8(), second.body.readUtf8())
+        }
+    }
+
+    @Test
+    fun rejectedUploadKeepsSafeReasonWithoutLeakingProviderBodyOrRetrying() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(uploadPolicy(server))
+            server.enqueue(MockResponse().setResponseCode(403).setBody(
+                "<Error><Code>AccessDenied</Code><Message>secret signed url</Message><RequestId>ABC123</RequestId></Error>"))
+            val client = DashScopeFileTranscriptionClient({ "test-key" }, OkHttpClient(), server.url("/api/v1/"))
+            val error = runCatching { client.uploadAudio(FileTranscriptionModel.PARAFORMER_V2, byteArrayOf(1)) }
+                .exceptionOrNull() as EngineTranscriptionException
+            assertEquals("FILETRANS_UPLOAD_HTTP_403", error.errorCode)
+            assertTrue(error.userMessage.contains("拒绝"))
+            assertTrue(error.safeTechnicalDetail!!.contains("provider_code=AccessDenied"))
+            assertFalse(error.safeTechnicalDetail!!.contains("secret"))
+            assertFalse(error.providerRequestAttempted)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun lostUploadResponseRetriesWithFreshObjectAndNoApiCredential() = runBlocking {
+        MockWebServer().use { server ->
+            val uploads = java.util.concurrent.atomic.AtomicInteger()
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                    if (request.path!!.contains("getPolicy")) uploadPolicy(server)
+                    else if (uploads.incrementAndGet() == 1) MockResponse()
+                        .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                    else MockResponse()
+            }
+            val client = DashScopeFileTranscriptionClient({ "test-key" }, OkHttpClient(), server.url("/api/v1/"))
+            val uploaded = try { client.uploadAudio(FileTranscriptionModel.PARAFORMER_V2, byteArrayOf(1)) }
+            catch (error: EngineTranscriptionException) {
+                val paths = (0 until server.requestCount).map { server.takeRequest().path }
+                throw AssertionError("Upload recovery failed: ${error.errorCode}; requests=$paths", error)
+            }
+            assertTrue(uploaded.startsWith("oss://"))
+            assertEquals(4, server.requestCount)
+            server.takeRequest()
+            assertNull(server.takeRequest().getHeader("Authorization"))
+            server.takeRequest()
+            assertNull(server.takeRequest().getHeader("Authorization"))
+        }
+    }
 }

@@ -143,7 +143,8 @@ private fun AsrInvocationLedgerRow(record: FileInvocationGroup) {
         Text(record.sourceDisplayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         Text("百炼官方 · ${record.latest.modelId}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Text(
-            "完整文件 · 后台分段 ${record.requestCount} 个 · 耗时 ${formatInvocationDuration(record.durationMillis)} · ${record.usageLabel()}",
+            if (record.requestCount == 0) "音频上传失败 · 尚未提交识别 · 耗时 ${formatInvocationDuration(record.durationMillis)}"
+            else "完整文件 · 已记录分段 ${record.requestCount} 个 · 耗时 ${formatInvocationDuration(record.durationMillis)} · ${record.usageLabel()}",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -166,18 +167,18 @@ private fun AsrInvocationLedgerRow(record: FileInvocationGroup) {
 private fun FileInvocationGroup.usageLabel(): String = when {
     totalTokens != null -> "Token：$totalTokens"
     inputTokens != null || outputTokens != null -> "输入 Token：${inputTokens ?: "未提供"} · 输出 Token：${outputTokens ?: "未提供"}"
-    else -> "Token：服务未提供"
+    else -> "Token：暂无完整用量"
 }
 
 private fun FileInvocationGroup.estimatedCostLabel(): String {
-    val micros = estimatedCostMicros ?: return "费用估算：暂无费用数据"
-    if (costCurrencyCode != "CNY") return "费用估算：暂无费用数据"
+    val micros = estimatedCostMicros ?: return "费用估算：暂无完整费用数据"
+    if (costCurrencyCode != "CNY") return "费用估算：暂无完整费用数据"
     val yuan = BigDecimal.valueOf(micros)
         .divide(BigDecimal("1000000"))
         .setScale(6, RoundingMode.HALF_UP)
         .stripTrailingZeros()
         .toPlainString()
-    return "费用估算：≈ ¥$yuan（估算）"
+    return "已记录用量估算：≈ ¥$yuan（估算）"
 }
 
 private data class FileInvocationGroup(
@@ -227,6 +228,16 @@ private fun formatInvocationDuration(value: Long): String = when {
 }
 
 private fun String.safeErrorLabel(): String = when {
+    this == "FILETRANS_UPLOAD_POLICY_TIMEOUT" -> "获取上传凭证超时（已自动重试一次）"
+    this == "FILETRANS_UPLOAD_POLICY_NETWORK" -> "获取上传凭证时连接中断（已自动重试一次）"
+    this == "FILETRANS_UPLOAD_POLICY_DNS" -> "上传凭证地址无法解析"
+    this == "FILETRANS_UPLOAD_POLICY_TLS" -> "上传凭证安全连接失败"
+    this.startsWith("FILETRANS_UPLOAD_POLICY_HTTP_") -> "获取上传凭证失败（HTTP ${removePrefix("FILETRANS_UPLOAD_POLICY_HTTP_")}）"
+    this == "FILETRANS_UPLOAD_TIMEOUT" -> "音频上传超时（已自动补传一次）"
+    this == "FILETRANS_UPLOAD_DNS" -> "无法解析上传地址，请检查网络或代理DNS"
+    this == "FILETRANS_UPLOAD_TLS" -> "上传安全连接失败，请检查系统时间或网络代理"
+    this == "FILETRANS_UPLOAD_NETWORK" -> "音频上传连接中断（已自动补传一次）"
+    this.startsWith("FILETRANS_UPLOAD_HTTP_") -> "上传服务器返回HTTP ${removePrefix("FILETRANS_UPLOAD_HTTP_")}；详情见历史中的转写信息"
     this == "QWEN_NETWORK_ERROR" -> "网络不可用"
     this == "QWEN_RESPONSE_INVALID" -> "响应格式异常"
     this == "QWEN_EMPTY_TRANSCRIPT" -> "未返回转写文字"

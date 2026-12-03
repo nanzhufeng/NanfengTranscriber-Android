@@ -42,6 +42,98 @@ class DashScopeFileTranscriptionEngineTest {
     }
 
     @Test
+    fun legacyInFlightThirtySecondTaskIsQueriedBeforeSwitchingToLargerBatches() = runBlocking {
+        MockWebServer().use { server -> withSession { path ->
+            server.enqueue(policy(server)); server.enqueue(MockResponse())
+            server.enqueue(MockResponse().setBody("""{"output":{"task_id":"remote-1","task_status":"PENDING"}}"""))
+            server.enqueue(MockResponse().setBody("""{"output":{"task_id":"remote-1","task_status":"RUNNING"}}"""))
+            val old = engine(server, FileTranscriptionModel.PARAFORMER_V2, maxPolls = 1)
+            assertEquals("FILETRANS_POLL_TIMEOUT", (runCatching {
+                old.transcribe(old.loadModel(path), FloatArray(480_000), null)
+            }.exceptionOrNull() as EngineTranscriptionException).errorCode)
+            repeat(4) { server.takeRequest() }
+            server.enqueue(ready(server)); server.enqueue(result())
+            server.enqueue(policy(server)); server.enqueue(MockResponse())
+            server.enqueue(MockResponse().setBody("""{"output":{"task_id":"remote-1","task_status":"PENDING"}}"""))
+            server.enqueue(ready(server)); server.enqueue(result())
+            val pcm = path.resolveSibling("legacy.pcm"); Files.write(pcm, ByteArray(1_920_000))
+            val next = engine(server, FileTranscriptionModel.PARAFORMER_V2)
+            val completed = PcmTranscriptionCoordinator(next, 300_000, 30_000).transcribe(
+                PcmAudioArtifact(pcm, 16_000, 1, 960_000, 60_000), next.loadModel(path), null,
+            ) as PcmTranscriptionResult.Success
+            assertEquals(960_000L, completed.processedSamples)
+            assertEquals("/api/v1/tasks/remote-1", server.takeRequest().path)
+            assertEquals("/result", server.takeRequest().path)
+            assertTrue(server.takeRequest().path!!.contains("getPolicy"))
+            assertEquals(11, server.requestCount)
+        } }
+    }
+
+    @Test
+    fun exhaustedUploadRetryNeverSubmitsRecognitionAndManualRetryCanRecover() = runBlocking {
+        MockWebServer().use { server -> withSession { path ->
+            repeat(2) { server.enqueue(policy(server)); server.enqueue(MockResponse().setResponseCode(503)) }
+            val engine = engine(server, FileTranscriptionModel.PARAFORMER_V2)
+            val model = engine.loadModel(path)
+            val error = runCatching { engine.transcribe(model, FloatArray(16_000), null) }
+                .exceptionOrNull() as EngineTranscriptionException
+            assertEquals("FILETRANS_UPLOAD_HTTP_503", error.errorCode)
+            assertFalse(error.providerRequestAttempted)
+            assertEquals(4, server.requestCount)
+            repeat(2) {
+                assertTrue(server.takeRequest().path!!.contains("getPolicy"))
+                assertEquals("/upload", server.takeRequest().path)
+            }
+            server.enqueue(policy(server)); server.enqueue(MockResponse())
+            server.enqueue(MockResponse().setBody("""{"output":{"task_id":"remote-1","task_status":"PENDING"}}"""))
+            server.enqueue(ready(server)); server.enqueue(result())
+            assertEquals("极氪 9X。", engine.transcribe(model, FloatArray(16_000), null).segments.single().text)
+            assertEquals(9, server.requestCount)
+        } }
+    }
+
+    @Test
+    fun retryAfterUploadFailureKeepsCompletedTextAndSubmitsOnlyTheTail() = runBlocking {
+        MockWebServer().use { server -> withSession { path ->
+            val pcm = path.resolveSibling("resumed.pcm")
+            Files.write(pcm, ByteArray(64_000))
+            val artifact = PcmAudioArtifact(pcm, 16_000, 1, 32_000, 2_000)
+            val earlier = TranscriptSegment(100, 900, "已保存的文字")
+            val resume = PcmTranscriptionResume(processedSamples = 16_000, segments = listOf(earlier))
+            val asr = engine(server, FileTranscriptionModel.PARAFORMER_V2)
+            val coordinator = PcmTranscriptionCoordinator(asr, chunkDurationMillis = 1_000)
+            var checkpoint: PcmTranscriptionCheckpoint? = null
+
+            repeat(2) {
+                server.enqueue(policy(server))
+                server.enqueue(MockResponse().setResponseCode(503))
+            }
+            val failure = coordinator.transcribe(artifact, asr.loadModel(path), null, resume,
+                onCheckpoint = { checkpoint = it }) as PcmTranscriptionResult.Failure
+            assertEquals("FILETRANS_UPLOAD_HTTP_503", failure.errorCode)
+            assertNull(checkpoint)
+            assertEquals(0, failure.requestCount)
+            assertEquals(4, server.requestCount)
+            repeat(2) {
+                assertTrue(server.takeRequest().path!!.contains("getPolicy"))
+                assertEquals("/upload", server.takeRequest().path)
+            }
+
+            server.enqueue(policy(server))
+            server.enqueue(MockResponse())
+            server.enqueue(MockResponse().setBody("""{"output":{"task_id":"remote-1","task_status":"PENDING"}}"""))
+            server.enqueue(ready(server))
+            server.enqueue(result())
+            val completed = coordinator.transcribe(artifact, asr.loadModel(path), null, resume,
+                onCheckpoint = { checkpoint = it }) as PcmTranscriptionResult.Success
+            assertEquals(listOf(earlier, TranscriptSegment(1_100, 1_900, "极氪 9X。")), completed.transcript.segments)
+            assertEquals(32_000L, checkpoint?.processedSamples)
+            assertEquals(1, completed.requestCount)
+            assertEquals(9, server.requestCount)
+        } }
+    }
+
+    @Test
     fun bothModesUploadSubmitPollAndReadTimestampsUsingTheExistingKey() = runBlocking {
         FileTranscriptionModel.entries.forEach { model ->
             MockWebServer().use { server -> withSession { path ->

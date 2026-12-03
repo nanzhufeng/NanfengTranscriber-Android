@@ -79,7 +79,7 @@ object OfficialModelCatalog {
         downloads = emptyList(), requiresLocalCache = false,
         capabilities = AsrCapabilities(
             supportsTimestamp = true, supportsStreaming = false, supportsDiarization = false,
-            supportsHotwords = false, supportsOffline = false, recommendedChunkMillis = 30_000L,
+            supportsHotwords = false, supportsOffline = false, recommendedChunkMillis = if (provider == AsrProviderId.PARAFORMER_API) 300_000L else 30_000L,
         ),
     )
 

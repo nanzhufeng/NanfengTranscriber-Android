@@ -4,7 +4,8 @@ package com.nanzhufeng.transcriber.domain.invocation
  * Content-free audit fact for one complete source-file cloud ASR attempt.
  *
  * Audio bytes, transcript text, request payload and credentials are deliberately not part of
- * this contract. A record is written only after the HTTP request has actually been attempted.
+ * this contract. A record is written after an ASR request attempt or a failed audio upload.
+ * requestCount counts ASR submissions, so upload failures may have zero and no reported usage.
  */
 data class AsrInvocationRecord(
     val id: String,

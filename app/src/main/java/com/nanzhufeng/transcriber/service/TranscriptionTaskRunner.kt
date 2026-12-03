@@ -121,7 +121,7 @@ class TranscriptionTaskRunner(
         val taskDirectory = context.noBackupFilesDir.resolve("tasks/$taskId").toPath()
         val pcmPath = taskDirectory.resolve("decoded.pcm")
         val checkpointPath = taskDirectory.resolve("checkpoint.json")
-        val checkpointKey = listOf(
+        val checkpointKeyParts = listOf(
             queued.sourceUri,
             queued.sourceFingerprint.orEmpty(),
             queued.modelId,
@@ -131,7 +131,10 @@ class TranscriptionTaskRunner(
             taskModel.capabilities.recommendedChunkMillis.toString(),
             queued.language.orEmpty(),
             queued.threadCount.toString(),
-        ).joinToString("\u001f")
+        )
+        val checkpointKey = checkpointKeyParts.joinToString("\u001f")
+        val legacyCheckpointKey = if (taskModel.provider == AsrProviderId.PARAFORMER_API)
+            checkpointKeyParts.toMutableList().apply { this[6] = "30000" }.joinToString("\u001f") else null
         var state = TranscriptionTaskState.QUEUED
         var completed = false
         try {
@@ -227,7 +230,8 @@ class TranscriptionTaskRunner(
             }
             val restoredCheckpoint = withContext(Dispatchers.IO) {
                 checkpointStore.loadOrNull(checkpointPath)
-                    ?.takeIf { it.isCompatible(checkpointKey, pcmPath) }
+                    ?.takeIf { it.isCompatible(checkpointKey, pcmPath) ||
+                        (legacyCheckpointKey != null && it.isCompatible(legacyCheckpointKey, pcmPath)) }
             }
             val artifact: PcmAudioArtifact
             val decodeMillis: Long
@@ -390,6 +394,10 @@ class TranscriptionTaskRunner(
             val transcription = PcmTranscriptionCoordinator(
                 engine = engine,
                 chunkDurationMillis = taskModel.capabilities.recommendedChunkMillis,
+                parallelism = if (taskModel.provider == AsrProviderId.PARAFORMER_API) 2 else 1,
+                // Finish the old in-flight 30s request using its saved remote identity before batching.
+                initialChunkDurationMillis = if (legacyCheckpointKey != null &&
+                    checkpoint.checkpointKey == legacyCheckpointKey && legacyCheckpointKey != checkpointKey) 30_000L else null,
             ).transcribe(
                 artifact = artifact,
                 model = loadedModel,
@@ -405,6 +413,7 @@ class TranscriptionTaskRunner(
                     checkpointStore.save(
                         checkpointPath,
                         checkpoint.copy(
+                            checkpointKey = checkpointKey,
                             processedSamples = runtimeCheckpoint.processedSamples,
                             detectedLanguage = runtimeCheckpoint.detectedLanguage,
                             modelLoadMillis = totalModelLoadMillis,
@@ -449,8 +458,8 @@ class TranscriptionTaskRunner(
             val attemptTranscribeMillis = SystemClock.elapsedRealtime() - transcribeStart
             val totalTranscribeMillis = baseTranscribeMillis + attemptTranscribeMillis
             if (transcription is PcmTranscriptionResult.Failure) {
-                if (transcription.errorCode == "FILETRANS_TASK_FAILED") {
-                    android.util.Log.w("NanfengFileTranscription", transcription.technicalDetail ?: "status=FAILED")
+                if (transcription.errorCode.startsWith("FILETRANS_")) {
+                    android.util.Log.w("NanfengFileTranscription", transcription.technicalDetail ?: transcription.errorCode)
                 }
                 if (usesQwenApi) {
                     recordQwenFileInvocation(
@@ -463,6 +472,7 @@ class TranscriptionTaskRunner(
                         outputTokens = transcription.outputTokens,
                         totalTokens = transcription.totalTokens,
                         errorCode = transcription.errorCode,
+                        usageIncomplete = checkpoint.processedSamples > 0L,
                     )
                 }
                 failTask(
@@ -486,6 +496,7 @@ class TranscriptionTaskRunner(
                     inputTokens = success.inputTokens,
                     outputTokens = success.outputTokens,
                     totalTokens = success.totalTokens,
+                    usageIncomplete = checkpoint.processedSamples > 0L,
                 )
             }
             if (!TranscriptCompletionPolicy.hasReadableSpeech(success.transcript.segments.map(TranscriptSegment::text))) {
@@ -713,10 +724,12 @@ class TranscriptionTaskRunner(
         outputTokens: Long?,
         totalTokens: Long?,
         errorCode: String? = null,
+        usageIncomplete: Boolean = false,
     ) {
-        if (requestCount <= 0) return
+        if (requestCount <= 0 && !(status == AsrInvocationStatus.FAILED && errorCode?.startsWith("FILETRANS_UPLOAD_") == true)) return
         val taskModel = OfficialModelCatalog.find(task.modelId)
-        val estimatedCost = when (taskModel?.provider) {
+        // Legacy checkpoints contain text/progress but no complete provider usage.
+        val estimatedCost = if (usageIncomplete) null else when (taskModel?.provider) {
             AsrProviderId.QWEN_AUDIO_FILETRANS -> AsrCostEstimator.estimateQwenAudio31Cn(inputTokens, outputTokens)
             AsrProviderId.PARAFORMER_API -> AsrCostEstimator.estimateParaformerV2Cn(billableAudioMillis.takeIf { it > 0 })
             AsrProviderId.QWEN3_ASR_API -> AsrCostEstimator.estimateQwenAsrCn(billableAudioMillis)
@@ -735,9 +748,9 @@ class TranscriptionTaskRunner(
                     requestCount = requestCount,
                     billableAudioMillis = billableAudioMillis,
                     status = status,
-                    inputTokens = inputTokens,
-                    outputTokens = outputTokens,
-                    totalTokens = totalTokens,
+                    inputTokens = inputTokens.takeUnless { usageIncomplete },
+                    outputTokens = outputTokens.takeUnless { usageIncomplete },
+                    totalTokens = totalTokens.takeUnless { usageIncomplete },
                     costPriceVersion = estimatedCost?.priceVersion,
                     costCurrencyCode = estimatedCost?.currencyCode,
                     estimatedCostMicros = estimatedCost?.estimatedCostMicros,

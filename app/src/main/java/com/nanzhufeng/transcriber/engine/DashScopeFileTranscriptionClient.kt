@@ -1,10 +1,12 @@
 package com.nanzhufeng.transcriber.engine
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import okhttp3.ConnectionPool
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
@@ -17,7 +19,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONException
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.util.concurrent.TimeUnit
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resumeWithException
@@ -39,8 +46,8 @@ sealed interface FileTranscriptionState {
     data class Failed(val message: String, val safeTechnicalDetail: String? = null) : FileTranscriptionState
 }
 
-/** File URL transport only. The caller must persist task IDs before polling and supply a private,
- * time-limited audio URL. This client never uploads audio or silently resubmits an existing task. */
+/** Private temporary audio upload and file ASR transport. Callers persist submitted task IDs before
+ * polling. Only the upload exchange retries automatically. */
 class DashScopeFileTranscriptionClient(
     private val readApiKey: () -> String?,
     client: OkHttpClient,
@@ -57,10 +64,32 @@ class DashScopeFileTranscriptionClient(
     private val apiClient = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
     private val resultClient = OkHttpClient.Builder()
-        .followRedirects(false).followSslRedirects(false).build()
+        .followRedirects(false).followSslRedirects(false)
+        .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS).callTimeout(180, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false).build()
 
-    suspend fun uploadAudio(model: FileTranscriptionModel, wav: ByteArray): String = withContext(Dispatchers.IO) {
-        val policy = exchange(request("uploads?action=getPolicy&model=${model.modelId}").get().build())
+    suspend fun uploadAudio(model: FileTranscriptionModel, wav: ByteArray): String {
+        // Uploads do not create ASR tasks. A fresh object prevents forbid-overwrite failures
+        // when an earlier POST completed but its response was lost. Never retry submit here.
+        repeat(2) { attempt ->
+            try { return uploadAudioOnce(model, wav) } catch (error: EngineTranscriptionException) {
+                val status = error.errorCode.substringAfter("_HTTP_", "").toIntOrNull()
+                val transient = error.errorCode in setOf(
+                    "FILETRANS_UPLOAD_TIMEOUT", "FILETRANS_UPLOAD_NETWORK",
+                    "FILETRANS_UPLOAD_POLICY_TIMEOUT", "FILETRANS_UPLOAD_POLICY_NETWORK",
+                ) ||
+                    status in setOf(408, 429, 500, 502, 503, 504) ||
+                    error.safeTechnicalDetail?.contains("provider_code=FileAlreadyExists") == true
+                if (attempt == 1 || !transient) throw error
+                delay(750)
+            }
+        }
+        error("Unreachable upload state")
+    }
+
+    private suspend fun uploadAudioOnce(model: FileTranscriptionModel, wav: ByteArray): String = withContext(Dispatchers.IO) {
+        val policy = exchange(request("uploads?action=getPolicy&model=${model.modelId}").get().build(), uploadPolicy = true)
             .optJSONObject("data") ?: invalidResponse()
         val uploadHost = policy.requiredString("upload_host")
         if (!trustedResourceUrl(uploadHost)) invalidResponse()
@@ -77,14 +106,42 @@ class DashScopeFileTranscriptionClient(
             .addFormDataPart("key", objectKey)
             .addFormDataPart("success_action_status", "200")
             .addFormDataPart("file", fileName, wav.toRequestBody("audio/wav".toMediaType())).build()
+        // Keep each attempt off potentially stale pooled sockets after a lost upload response.
+        val uploadClient = resultClient.newBuilder().connectionPool(ConnectionPool())
+            .retryOnConnectionFailure(true).build()
         try {
-            execute(resultClient.newCall(Request.Builder().url(uploadHost).post(body).build())).use { response ->
-                if (!response.isSuccessful) throw failure("音频上传失败，请检查网络后重试", "FILETRANS_UPLOAD_HTTP_${response.code}")
+            val call = uploadClient.newCall(Request.Builder().url(uploadHost).post(body).build())
+            call.timeout().timeout(audioUploadTimeoutSeconds(body.contentLength()), TimeUnit.SECONDS)
+            execute(call).use { response ->
+                if (!response.isSuccessful) {
+                    // Read a bounded XML prefix, retain only protocol identifiers, never raw body/URLs.
+                    val xml = try { response.peekBody(8192).string() } catch (_: IOException) { "" }
+                    coroutineContext.ensureActive()
+                    val code = Regex("<Code>([A-Za-z][A-Za-z0-9]{0,79})</Code>").find(xml)?.groupValues?.get(1)
+                    val requestId = Regex("<RequestId>([A-Za-z0-9-]{1,128})</RequestId>").find(xml)?.groupValues?.get(1)
+                    val message = when {
+                        code == "RequestTimeTooSkewed" -> "设备时间与服务器不一致，请校准系统时间后重试"
+                        response.code in setOf(401, 403) -> "音频上传被服务器拒绝，请检查百炼权限或临时上传凭证"
+                        response.code == 413 -> "音频分段超过服务器上传限制"
+                        response.code == 429 -> "音频上传受限，请稍后重试"
+                        response.code in 500..599 -> "音频上传服务暂时不可用，请稍后重试"
+                        else -> "音频上传失败（HTTP ${response.code}），请查看转写信息"
+                    }
+                    throw EngineTranscriptionException(message, "FILETRANS_UPLOAD_HTTP_${response.code}",
+                        safeTechnicalDetail = buildString {
+                            append("stage=upload; http_status=${response.code}")
+                            code?.let { append("; provider_code=$it") }
+                            requestId?.let { append("; request_id=$it") }
+                        })
+                }
             }
         } catch (error: EngineTranscriptionException) {
             throw error
         } catch (error: IOException) {
-            throw failure("音频上传失败，请检查网络后重试", "FILETRANS_UPLOAD_NETWORK")
+            coroutineContext.ensureActive()
+            throw uploadTransportFailure(error, policy = false)
+        } finally {
+            uploadClient.connectionPool.evictAll()
         }
         "oss://$objectKey"
     }
@@ -182,26 +239,58 @@ class DashScopeFileTranscriptionClient(
             parsed.host == baseUrl.host && parsed.port == baseUrl.port
     }.getOrDefault(false)
 
-    private suspend fun exchange(request: Request): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun exchange(request: Request, uploadPolicy: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
         coroutineContext.ensureActive()
         try {
-            execute(apiClient.newCall(request)).use { response ->
-                if (!response.isSuccessful) throw failure(when (response.code) {
-                    401, 403 -> "百炼 API Key 无效、无权限或地域不匹配"
-                    429 -> "百炼服务限流或额度不足，请稍后重试"
-                    else -> "云端文件转写请求失败，请检查配置后重试"
-                }, "FILETRANS_HTTP_${response.code}")
-                runCatching { JSONObject(readBody(response.body?.source() ?: invalidResponse())) }
-                    .getOrElse { invalidResponse() }
+            val call = apiClient.newCall(request)
+            if (uploadPolicy) call.timeout().timeout(90, TimeUnit.SECONDS)
+            execute(call).use { response ->
+                if (!response.isSuccessful) {
+                    val message = when (response.code) {
+                        401, 403 -> "百炼 API Key 无效、无权限或地域不匹配"
+                        429 -> "百炼服务限流或额度不足，请稍后重试"
+                        else -> if (uploadPolicy) "获取上传凭证失败（HTTP ${response.code}），可稍后重试"
+                            else "云端文件转写请求失败，请检查配置后重试"
+                    }
+                    val code = if (uploadPolicy) "FILETRANS_UPLOAD_POLICY_HTTP" else "FILETRANS_HTTP"
+                    throw EngineTranscriptionException(message, "${code}_${response.code}",
+                        safeTechnicalDetail = if (uploadPolicy) "stage=upload_policy; http_status=${response.code}" else null)
+                }
+                val raw = readBody(response.body?.source() ?: invalidResponse())
+                try { JSONObject(raw) } catch (_: JSONException) { invalidResponse() }
             }
         } catch (error: EngineTranscriptionException) {
             throw error
         } catch (error: IOException) {
+            coroutineContext.ensureActive()
+            if (uploadPolicy) throw uploadTransportFailure(error, policy = true)
             throw failure("无法连接文件转写服务，请检查网络后重试", "FILETRANS_NETWORK")
         }
     }
 
+    private fun uploadTransportFailure(error: IOException, policy: Boolean): EngineTranscriptionException {
+        val operation = if (policy) "获取上传凭证" else "音频上传"
+        val (category, message) = when (error) {
+            is InterruptedIOException -> "TIMEOUT" to "${operation}超时，已自动重试一次；请稍后重试"
+            is UnknownHostException -> "DNS" to "无法解析地址，请检查网络或代理的 DNS 设置"
+            is SSLException -> "TLS" to "安全连接失败，请检查系统时间或网络代理"
+            else -> "NETWORK" to "${operation}连接中断，已自动重试一次；请检查网络后重试"
+        }
+        val stage = if (policy) "upload_policy" else "upload"
+        val prefix = if (policy) "FILETRANS_UPLOAD_POLICY" else "FILETRANS_UPLOAD"
+        return EngineTranscriptionException(message, "${prefix}_$category",
+            safeTechnicalDetail = "stage=$stage; category=$category")
+    }
+
     companion object {
+        // Scope the size allowance to the whole upload. Connect and no-progress limits still apply.
+        internal fun audioUploadTimeoutSeconds(contentBytes: Long): Long {
+            val bytesPerSecond = 32L * 1024
+            val additionalBytes = (contentBytes.coerceAtLeast(0L) - 1024L * 1024).coerceAtLeast(0L)
+            val additionalSeconds = (additionalBytes / bytesPerSecond).coerceAtMost(300L)
+            return 180L + additionalSeconds
+        }
+
         // Only protocol metadata is retained. Never retain a provider message, audio URL or body.
         private fun failureDetail(error: JSONObject, response: JSONObject, status: String): String = buildString {
             append("status=").append(status)

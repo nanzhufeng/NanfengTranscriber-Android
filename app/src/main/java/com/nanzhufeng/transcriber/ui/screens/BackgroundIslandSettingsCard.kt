@@ -46,7 +46,7 @@ internal fun BackgroundIslandSettingsCard(modifier: Modifier = Modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeading(title = "灵动岛")
             Text(if (topmostEnabled) "状态栏置顶：已开启" else "状态栏置顶：未开启")
-            Text("在系统无障碍中开启“南枫转写灵动岛置顶”。仅显示转写状态，不读取屏幕或执行手势；未开启时普通悬浮窗显示在状态栏下方。",
+            Text("在系统无障碍中开启“南枫转写灵动岛置顶”。开启后，内屏、外屏和横屏的转写灵动岛都从屏幕顶部居中显示。仅显示转写状态，不读取屏幕或执行手势；普通悬浮窗显示在状态栏下方。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             SubtleActionButton(onClick = {
                 open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.nanzhufeng.transcriber.R
+import com.nanzhufeng.transcriber.ui.components.mediaDisplayTitle
 import com.nanzhufeng.transcriber.domain.task.IslandStage
 import com.nanzhufeng.transcriber.domain.task.NanfengIslandState
 import com.nanzhufeng.transcriber.domain.task.MainScreenVisibilityPolicy
@@ -87,16 +88,12 @@ class TaskIslandOverlay(
         val placement = IslandWindowGeometry.resolve(screen, expanded, aboveStatusBar = windowHost is IslandTopmostService)
         val root = view ?: LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = GradientDrawable().apply { setColor(Color.rgb(22, 29, 33)); cornerRadius = dp(24).toFloat() }
             elevation = 0f
             clipToOutline = true
             contentDescription = "南枫转写灵动岛"
         }
         root.removeAllViews()
-        val surface = GradientDrawable().apply {
-            setColor(Color.rgb(22, 29, 33)); cornerRadius = dp(24).toFloat()
-        }
+        val surface = islandSurface(if (expanded) dp(24).toFloat() else dp(17).toFloat())
         // Keep the 48dp touch region, but make the visible compact capsule only 34dp tall.
         root.background = when {
             expanded -> surface
@@ -120,17 +117,17 @@ class TaskIslandOverlay(
         val compact = if (placement.atStatusBar && placement.cameraGapEnd > placement.cameraGapStart) {
             cameraSafeHeader(state, accent, placement, screen.width)
         } else LinearLayout(context).apply {
-            if (placement.atStatusBar) {
-                background = GradientDrawable().apply { setColor(Color.rgb(22, 29, 33)); cornerRadius = dp(24).toFloat() }
-                clipToOutline = true
-            }
-            gravity = if (expanded) Gravity.CENTER_VERTICAL else Gravity.CENTER
+            gravity = if (expanded && !placement.atStatusBar) Gravity.CENTER_VERTICAL else Gravity.CENTER
             minimumHeight = dp(if (expanded) 48 else 28)
             addView(ImageView(context).apply {
                 setImageResource(R.drawable.ic_transcription_notification)
                 imageTintList = ColorStateList.valueOf(accent)
             }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(9) })
             addView(text(state.compactText, 14f).apply { setTextColor(accent) })
+        }
+        if (placement.atStatusBar && !expanded) {
+            compact.background = islandSurface(placement.headerHeight / 2f)
+            compact.clipToOutline = true
         }
         compact.contentDescription = if (expanded) "收起转写详情" else "展开转写详情，${state.compactText}"
         if (expanded) compact.setOnClickListener { islandDisplay.toggle(); render(state) }
@@ -141,7 +138,7 @@ class TaskIslandOverlay(
                 orientation = LinearLayout.VERTICAL
                 if (placement.atStatusBar) setPadding(dp(14), 0, dp(14), dp(10))
             }
-            body.addView(text(state.sourceName, 14f).apply { setPadding(0, dp(10), 0, dp(4)); maxLines = 2 })
+            body.addView(text(mediaDisplayTitle(state.sourceName), 14f).apply { setPadding(0, dp(10), 0, dp(4)); maxLines = 2 })
             body.addView(text(state.modelName, 12f).apply { setTextColor(Color.LTGRAY) })
             body.addView(text(state.message, 12f).apply { maxLines = 3; setPadding(0, dp(5), 0, dp(5)) })
             if (state.ongoing) {
@@ -197,8 +194,6 @@ class TaskIslandOverlay(
     private fun cameraSafeHeader(state: NanfengIslandState, accent: Int, placement: IslandWindowPlacement, screenWidth: Int) =
         LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply { setColor(Color.rgb(22, 29, 33)); cornerRadius = dp(24).toFloat() }
-            clipToOutline = true
             val edgePadding = maxOf(dp(10), dp(80) - (screenWidth - (placement.width ?: 0)) / 2)
             val left = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -239,6 +234,11 @@ class TaskIslandOverlay(
             ?.minByOrNull { kotlin.math.abs(it.centerX() - metrics.widthPixels / 2) }
         return IslandScreenGeometry(metrics.widthPixels, metrics.heightPixels, metrics.density,
             maxOf(statusBar, cutout?.safeInsetTop ?: 0), camera?.left, camera?.right, camera?.bottom ?: 0, context.resources.configuration.fontScale)
+    }
+
+    private fun islandSurface(radius: Float) = GradientDrawable().apply {
+        setColor(Color.rgb(22, 29, 33))
+        cornerRadius = radius
     }
 
     private fun text(value: String, size: Float) = TextView(context).apply {
@@ -291,25 +291,42 @@ object IslandWindowGeometry {
     fun resolve(screen: IslandScreenGeometry, expanded: Boolean, aboveStatusBar: Boolean = false): IslandWindowPlacement {
         fun dp(value: Int) = (value * screen.density).toInt()
         val available = (screen.width - dp(24)).coerceAtLeast(1)
-        val outerPortrait = screen.width / screen.density < 600f && screen.height >= screen.width
-        if (!outerPortrait || !aboveStatusBar) {
-            return IslandWindowPlacement(false, if (expanded) minOf(dp(320), available) else null, dp(6), dp(28))
+        val belowStatusBar = IslandWindowPlacement(
+            false, if (expanded) minOf(dp(320), available) else null, dp(6), dp(28),
+        )
+        if (!aboveStatusBar) return belowStatusBar
+
+        val iconSafeWidth = minOf(screen.width - dp(160), available)
+        if (iconSafeWidth < dp(150)) return belowStatusBar
+
+        val baseWidth = minOf(dp(if (expanded) 320 else 220), iconSafeWidth)
+        val baseLeft = (screen.width - baseWidth) / 2
+        val narrowPortrait = screen.width / screen.density < 600f && screen.height >= screen.width
+        val cameraLeft = screen.cutoutLeft ?: if (narrowPortrait) screen.width / 2 - dp(28) else null
+        val cameraRight = screen.cutoutRight ?: if (narrowPortrait) screen.width / 2 + dp(28) else null
+        if (cameraLeft == null || cameraRight == null ||
+            cameraRight + dp(8) <= baseLeft || cameraLeft - dp(8) >= baseLeft + baseWidth
+        ) {
+            return IslandWindowPlacement(true, baseWidth, dp(2), dp(34))
         }
-        val cameraLeft = screen.cutoutLeft ?: (screen.width / 2 - dp(28))
-        val cameraRight = screen.cutoutRight ?: (screen.width / 2 + dp(28))
+
         val laneWidth = dp(35 + (5 * 7 * screen.fontScale).toInt())
-        val compactWidth = maxOf(dp(220), cameraRight - cameraLeft + dp(16) + 2 * laneWidth)
-        val iconSafeWidth = maxOf(dp(180), screen.width - dp(160)).coerceAtMost(available)
-        val width = if (expanded) minOf(dp(320), iconSafeWidth) else minOf(compactWidth, iconSafeWidth)
+        val center = screen.width / 2
+        val gapWidth = cameraRight - cameraLeft + dp(16)
+        val offCenter = kotlin.math.abs(center - (cameraLeft + cameraRight) / 2)
+        val width = minOf(maxOf(baseWidth, gapWidth + 2 * (laneWidth + offCenter)), iconSafeWidth)
         val windowLeft = (screen.width - width) / 2
+        val gapStart = cameraLeft - dp(8) - windowLeft
+        val gapEnd = cameraRight + dp(8) - windowLeft
+        if (minOf(gapStart, width - gapEnd) < dp(48)) return belowStatusBar
+
         return IslandWindowPlacement(
             atStatusBar = true,
             width = width,
-            y = dp(2), // Keep the full rounded outline inside the visible display.
-            // The connected accessibility window receives header taps; retain the visible lower edge.
+            y = dp(2),
             headerHeight = maxOf(dp(28), screen.statusBarHeight, screen.cutoutBottom) + dp(8),
-            cameraGapStart = (cameraLeft - dp(8) - windowLeft).coerceIn(0, width),
-            cameraGapEnd = (cameraRight + dp(8) - windowLeft).coerceIn(0, width),
+            cameraGapStart = gapStart,
+            cameraGapEnd = gapEnd,
         )
     }
 }

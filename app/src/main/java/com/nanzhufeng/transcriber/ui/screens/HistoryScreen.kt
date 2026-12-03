@@ -92,6 +92,7 @@ import com.nanzhufeng.transcriber.domain.task.TranscriptionTaskState
 import com.nanzhufeng.transcriber.ui.TranscriptionUiState
 import com.nanzhufeng.transcriber.ui.theme.TranscriptPreviewOrange
 import com.nanzhufeng.transcriber.ui.components.TaskMediaPreview
+import com.nanzhufeng.transcriber.ui.components.mediaDisplayTitle
 import com.nanzhufeng.transcriber.ui.components.SubtleActionButton
 import com.nanzhufeng.transcriber.ui.components.workbenchTextFieldColors
 import com.nanzhufeng.transcriber.ui.components.WorkbenchPageHeader
@@ -391,6 +392,7 @@ private fun CompletedTimelineItem(
 ) {
     var menuExpanded by rememberSaveable(task.id) { mutableStateOf(false) }
     var showTranscriptionInfo by rememberSaveable(task.id) { mutableStateOf(false) }
+    val title = mediaDisplayTitle(task.sourceDisplayName)
     val previewText = formatTranscriptPreview(preview, if (expanded) 120 else 80)
     val modelName = if (task.userMessage?.startsWith("已直接提取内嵌字幕") == true) {
         "内嵌字幕"
@@ -418,7 +420,7 @@ private fun CompletedTimelineItem(
                 IconButton(onClick = if (selectionMode) onSelectionChange else ({}), modifier = Modifier.size(if (expanded) 30.dp else 28.dp)) {
                     Icon(
                         if (selectionMode && !selected) Icons.Outlined.RadioButtonUnchecked else Icons.Filled.CheckCircle,
-                        contentDescription = if (selectionMode) "选择 ${task.sourceDisplayName}" else "已完成",
+                        contentDescription = if (selectionMode) "选择 $title" else "已完成",
                         tint = if (selected || !selectionMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(if (expanded) 24.dp else 22.dp),
                     )
@@ -457,7 +459,7 @@ private fun CompletedTimelineItem(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            task.sourceDisplayName,
+                            title,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1041,7 +1043,7 @@ private fun HistoryResultPane(
         ) {
             WorkbenchPageHeader(title = "转写结果", onClose = onDismiss, closeLabel = "关闭转写结果")
             Text(
-                task.sourceDisplayName,
+                mediaDisplayTitle(task.sourceDisplayName),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
